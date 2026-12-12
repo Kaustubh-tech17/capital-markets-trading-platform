@@ -1,0 +1,30 @@
+
+# Maven build files
+**/target/
+
+# Java compiled files
+*.class
+
+# Environment files
+.env
+.env.*
+
+# Allow example environment file
+!.env.example
+
+# Terraform generated files
+**/.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+
+# IDE files
+.vscode/
+.idea/
+
+# Logs
+*.log
+
+# OS files
+.DS_Store
+Thumbs.db

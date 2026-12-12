@@ -1,0 +1,36 @@
+replicaCount: 2
+image:
+  repository: REPLACE_WITH_ACCOUNT.dkr.ecr.ap-south-1.amazonaws.com/trading-service
+  tag: "REPLACE_ME"
+  pullPolicy: IfNotPresent
+service:
+  type: ClusterIP
+  port: 80
+  targetPort: 8080
+containerPort: 8080
+database:
+  host: ""
+  port: 5432
+  name: capitalmarkets
+  existingSecret: trading-service-db
+resources:
+  requests:
+    cpu: 100m
+    memory: 256Mi
+  limits:
+    cpu: 500m
+    memory: 512Mi
+podDisruptionBudget:
+  enabled: true
+  minAvailable: 1
+serviceMonitor:
+  enabled: false
+  interval: 30s
+ingress:
+  enabled: false
+  className: alb
+  scheme: internet-facing
+  certificateArn: ""
+  host: trading.example.com
+  path: /
+  healthcheckPath: /actuator/health

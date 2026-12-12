@@ -1,0 +1,15 @@
+---
+- name: Validate CI agent toolchain
+  hosts: local
+  gather_facts: false
+  tasks:
+    - name: Check required commands
+      ansible.builtin.command: "{{ item }} --version"
+      loop:
+        - git
+        - java
+        - mvn
+        - docker
+        - aws
+        - trivy
+      changed_when: false
