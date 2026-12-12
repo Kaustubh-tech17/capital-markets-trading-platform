@@ -1,6 +1,6 @@
 pipeline {
   agent { label 'docker-aws-java17' }
-  options { timestamps(); disableConcurrentBuilds(); buildDiscarder(logRotator(numToKeepStr: '20')); skipDefaultCheckout(true) }
+  options { disableConcurrentBuilds(); buildDiscarder(logRotator(numToKeepStr: '20')); skipDefaultCheckout(true) }
   environment {
     AWS_DEFAULT_REGION = 'ap-south-1'
     ECR_REPOSITORY = 'trading-service'
