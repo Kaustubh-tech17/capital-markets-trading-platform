@@ -1,113 +1,235 @@
 pipeline {
-  agent { label 'docker-aws-java17' }
-  options { disableConcurrentBuilds(); buildDiscarder(logRotator(numToKeepStr: '20')); skipDefaultCheckout(true) }
-  environment {
-    AWS_DEFAULT_REGION = 'ap-south-1'
-    ECR_REPOSITORY = 'trading-service'
-    SONARQUBE_SERVER = 'SonarQube'
-    SONAR_PROJECT_KEY = 'capital-markets-trading-service'
-    ENABLE_JFROG_UPLOAD = 'false'
-    ENABLE_GITOPS_UPDATE = 'false'
-    JFROG_URL = 'https://YOUR_JFROG_HOST/artifactory'
-    JFROG_REPOSITORY = 'libs-release-local'
-    GITOPS_REPOSITORY = 'https://github.com/YOUR_ORG/YOUR_GITOPS_REPO.git'
-    GITOPS_VALUES_FILE = 'apps/trading-service/values.yaml'
-  }
-  stages {
-    stage('Checkout') {
-      steps {
-        checkout scm
-        script { env.IMAGE_TAG = sh(script: 'git rev-parse --short=12 HEAD', returnStdout: true).trim() }
-      }
+    agent any
+
+    options {
+        disableConcurrentBuilds()
+        buildDiscarder(logRotator(numToKeepStr: '20'))
+        skipDefaultCheckout(true)
     }
-    stage('Validate tools') {
-      steps { sh 'git --version && java -version && mvn -version && docker --version && aws --version && trivy --version' }
+
+    environment {
+        AWS_DEFAULT_REGION = 'ap-south-1'
+        ECR_REPOSITORY = 'trading-service'
+
+        SONARQUBE_SERVER = 'SonarQube'
+        SONAR_PROJECT_KEY = 'capital-markets-trading-service'
+
+        // Enable these only after configuration
+        ENABLE_SONAR = 'false'
+        ENABLE_JFROG_UPLOAD = 'false'
+        ENABLE_CONTAINER_PIPELINE = 'false'
+        ENABLE_GITOPS_UPDATE = 'false'
+
+        JFROG_URL = 'https://YOUR_JFROG_HOST/artifactory'
+        JFROG_REPOSITORY = 'libs-release-local'
+
+        GITOPS_REPOSITORY = 'https://github.com/YOUR_ORG/YOUR_GITOPS_REPO.git'
+        GITOPS_VALUES_FILE = 'apps/trading-service/values.yaml'
     }
-    stage('Maven build and unit tests') {
-      steps { dir('trading-service') { sh 'mvn -B clean verify' } }
-      post {
+
+    stages {
+
+        stage('Checkout') {
+            steps {
+                checkout scm
+
+                script {
+                    env.IMAGE_TAG = bat(
+                        returnStdout: true,
+                        script: '@git rev-parse --short=12 HEAD'
+                    ).trim()
+                }
+
+                echo "Building commit: ${IMAGE_TAG}"
+            }
+        }
+
+        stage('Validate tools') {
+            steps {
+                bat '''
+                    git --version
+                    java -version
+                    mvn -version
+                '''
+            }
+        }
+
+        stage('Maven build and unit tests') {
+            steps {
+                dir('trading-service') {
+                    bat 'mvn -B clean verify'
+                }
+            }
+
+            post {
+                always {
+                    junit allowEmptyResults: true,
+                          testResults: 'trading-service/target/surefire-reports/*.xml'
+
+                    archiveArtifacts(
+                        artifacts: 'trading-service/target/*.jar',
+                        fingerprint: true,
+                        allowEmptyArchive: true
+                    )
+                }
+            }
+        }
+
+        stage('SonarQube analysis') {
+            when {
+                environment name: 'ENABLE_SONAR', value: 'true'
+            }
+
+            steps {
+                dir('trading-service') {
+                    withSonarQubeEnv("${SONARQUBE_SERVER}") {
+                        bat """
+                            mvn -B sonar:sonar ^
+                            -Dsonar.projectKey=${SONAR_PROJECT_KEY} ^
+                            -Dsonar.java.binaries=target/classes
+                        """
+                    }
+                }
+            }
+        }
+
+        stage('SonarQube Quality Gate') {
+            when {
+                environment name: 'ENABLE_SONAR', value: 'true'
+            }
+
+            steps {
+                timeout(time: 10, unit: 'MINUTES') {
+                    waitForQualityGate abortPipeline: true
+                }
+            }
+        }
+
+        stage('JFrog artifact upload') {
+            when {
+                environment name: 'ENABLE_JFROG_UPLOAD', value: 'true'
+            }
+
+            steps {
+                withCredentials([
+                    usernamePassword(
+                        credentialsId: 'jfrog-credentials',
+                        usernameVariable: 'JFROG_USER',
+                        passwordVariable: 'JFROG_TOKEN'
+                    )
+                ]) {
+                    bat '''
+                        set "FILE=trading-service/target/trading-service-1.0.0.jar"
+
+                        set "DEST=%JFROG_URL%/%JFROG_REPOSITORY%/com/rajesh/capitalmarkets/trading-service/1.0.0/trading-service-1.0.0-%IMAGE_TAG%.jar"
+
+                        curl.exe --fail --silent --show-error ^
+                        -u "%JFROG_USER%:%JFROG_TOKEN%" ^
+                        -T "%FILE%" "%DEST%"
+                    '''
+                }
+            }
+        }
+
+        stage('Build container image') {
+            when {
+                environment name: 'ENABLE_CONTAINER_PIPELINE', value: 'true'
+            }
+
+            steps {
+                bat 'docker build --pull -t %ECR_REPOSITORY%:%IMAGE_TAG% .\\trading-service'
+            }
+        }
+
+        stage('Trivy filesystem scan') {
+            when {
+                environment name: 'ENABLE_CONTAINER_PIPELINE', value: 'true'
+            }
+
+            steps {
+                bat 'trivy fs --exit-code 1 --severity HIGH,CRITICAL --ignore-unfixed .'
+            }
+        }
+
+        stage('Trivy image scan') {
+            when {
+                environment name: 'ENABLE_CONTAINER_PIPELINE', value: 'true'
+            }
+
+            steps {
+                bat 'trivy image --exit-code 1 --severity HIGH,CRITICAL --ignore-unfixed %ECR_REPOSITORY%:%IMAGE_TAG%'
+            }
+        }
+
+        stage('Push immutable image to ECR') {
+            when {
+                environment name: 'ENABLE_CONTAINER_PIPELINE', value: 'true'
+            }
+
+            steps {
+                bat '''
+                    @echo off
+                    setlocal
+
+                    for /f "delims=" %%A in ('aws sts get-caller-identity --query Account --output text') do set "ACCOUNT_ID=%%A"
+
+                    set "REGISTRY=%ACCOUNT_ID%.dkr.ecr.%AWS_DEFAULT_REGION%.amazonaws.com"
+
+                    aws ecr describe-repositories --repository-names "%ECR_REPOSITORY%" --region "%AWS_DEFAULT_REGION%"
+
+                    aws ecr get-login-password --region "%AWS_DEFAULT_REGION%" | docker login --username AWS --password-stdin "%REGISTRY%"
+
+                    docker tag "%ECR_REPOSITORY%:%IMAGE_TAG%" "%REGISTRY%/%ECR_REPOSITORY%:%IMAGE_TAG%"
+
+                    docker push "%REGISTRY%/%ECR_REPOSITORY%:%IMAGE_TAG%"
+
+                    echo %REGISTRY%/%ECR_REPOSITORY%:%IMAGE_TAG% > image-uri.txt
+                '''
+
+                archiveArtifacts(
+                    artifacts: 'image-uri.txt',
+                    fingerprint: true
+                )
+            }
+        }
+
+        stage('Update GitOps repository') {
+            when {
+                environment name: 'ENABLE_GITOPS_UPDATE', value: 'true'
+            }
+
+            steps {
+                withCredentials([
+                    usernamePassword(
+                        credentialsId: 'gitops-repo-credentials',
+                        usernameVariable: 'GITOPS_USER',
+                        passwordVariable: 'GITOPS_TOKEN'
+                    )
+                ]) {
+                    echo 'GitOps update requires Windows-compatible yq and Git configuration.'
+                    error('GitOps stage needs its repository-specific Windows implementation before enabling.')
+                }
+            }
+        }
+    }
+
+    post {
         always {
-          junit allowEmptyResults: true, testResults: 'trading-service/target/surefire-reports/*.xml'
-          archiveArtifacts artifacts: 'trading-service/target/*.jar', fingerprint: true, allowEmptyArchive: true
+            script {
+                if (env.ENABLE_CONTAINER_PIPELINE == 'true') {
+                    bat 'docker image rm %ECR_REPOSITORY%:%IMAGE_TAG% 2>nul || exit /b 0'
+                }
+            }
+
+            cleanWs()
         }
-      }
-    }
-    stage('SonarQube analysis') {
-      steps {
-        dir('trading-service') {
-          withSonarQubeEnv("${SONARQUBE_SERVER}") {
-            sh "mvn -B sonar:sonar -Dsonar.projectKey=${SONAR_PROJECT_KEY} -Dsonar.java.binaries=target/classes"
-          }
+
+        success {
+            echo 'CI pipeline completed successfully.'
         }
-      }
-    }
-    stage('SonarQube Quality Gate') {
-      steps { timeout(time: 10, unit: 'MINUTES') { waitForQualityGate abortPipeline: true } }
-    }
-    stage('JFrog artifact upload (optional)') {
-      when { environment name: 'ENABLE_JFROG_UPLOAD', value: 'true' }
-      steps {
-        withCredentials([usernamePassword(credentialsId: 'jfrog-credentials', usernameVariable: 'JFROG_USER', passwordVariable: 'JFROG_TOKEN')]) {
-          sh '''
-            set -eu
-            FILE=trading-service/target/trading-service-1.0.0.jar
-            DEST="${JFROG_URL}/${JFROG_REPOSITORY}/com/rajesh/capitalmarkets/trading-service/1.0.0/trading-service-1.0.0-${IMAGE_TAG}.jar"
-            curl --fail --silent --show-error -u "${JFROG_USER}:${JFROG_TOKEN}" -T "${FILE}" "${DEST}"
-          '''
+
+        failure {
+            echo 'Pipeline failed. Check the failed stage and Console Output.'
         }
-      }
     }
-    stage('Build container image') {
-      steps { sh 'docker build --pull -t ${ECR_REPOSITORY}:${IMAGE_TAG} ./trading-service' }
-    }
-    stage('Trivy filesystem scan') {
-      steps { sh 'trivy fs --exit-code 1 --severity HIGH,CRITICAL --ignore-unfixed .' }
-    }
-    stage('Trivy image scan') {
-      steps { sh 'trivy image --exit-code 1 --severity HIGH,CRITICAL --ignore-unfixed ${ECR_REPOSITORY}:${IMAGE_TAG}' }
-    }
-    stage('Push immutable image to ECR') {
-      steps {
-        sh '''
-          set -eu
-          ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
-          REGISTRY="${ACCOUNT_ID}.dkr.ecr.${AWS_DEFAULT_REGION}.amazonaws.com"
-          aws ecr describe-repositories --repository-names "${ECR_REPOSITORY}" --region "${AWS_DEFAULT_REGION}" >/dev/null
-          aws ecr get-login-password --region "${AWS_DEFAULT_REGION}" | docker login --username AWS --password-stdin "${REGISTRY}"
-          docker tag "${ECR_REPOSITORY}:${IMAGE_TAG}" "${REGISTRY}/${ECR_REPOSITORY}:${IMAGE_TAG}"
-          docker push "${REGISTRY}/${ECR_REPOSITORY}:${IMAGE_TAG}"
-          echo "${REGISTRY}/${ECR_REPOSITORY}:${IMAGE_TAG}" > image-uri.txt
-        '''
-        archiveArtifacts artifacts: 'image-uri.txt', fingerprint: true
-      }
-    }
-    stage('Update GitOps repository (optional)') {
-      when { environment name: 'ENABLE_GITOPS_UPDATE', value: 'true' }
-      steps {
-        withCredentials([usernamePassword(credentialsId: 'gitops-repo-credentials', usernameVariable: 'GITOPS_USER', passwordVariable: 'GITOPS_TOKEN')]) {
-          sh '''
-            set -eu
-            rm -rf gitops-work
-            AUTH_URL=$(printf '%s' "${GITOPS_REPOSITORY}" | sed "s#https://#https://${GITOPS_USER}:${GITOPS_TOKEN}@#")
-            git clone "${AUTH_URL}" gitops-work
-            cd gitops-work
-            ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
-            export ECR_REGISTRY="${ACCOUNT_ID}.dkr.ecr.${AWS_DEFAULT_REGION}.amazonaws.com"
-            export ECR_REPOSITORY IMAGE_TAG
-            yq -i '.image.repository = strenv(ECR_REGISTRY) + "/" + strenv(ECR_REPOSITORY) | .image.tag = strenv(IMAGE_TAG)' "${GITOPS_VALUES_FILE}"
-            git config user.name "jenkins-ci"
-            git config user.email "jenkins-ci@example.invalid"
-            git add "${GITOPS_VALUES_FILE}"
-            git commit -m "Deploy trading-service ${IMAGE_TAG}" || exit 0
-            git push origin HEAD
-          '''
-        }
-      }
-    }
-  }
-  post {
-    always { sh 'docker image rm ${ECR_REPOSITORY}:${IMAGE_TAG} || true'; cleanWs() }
-    success { echo 'CI completed. Argo CD reconciles GitOps desired state when enabled.' }
-    failure { echo 'Pipeline failed. Review the failed stage, test reports and security scan output.' }
-  }
 }
