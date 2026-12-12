@@ -166,3 +166,5 @@ The optional `deploy-helm.yml` playbook can deploy the chart when provided image
 10. Install AWS Load Balancer Controller and configure DNS/HTTPS.
 11. Install Prometheus/Grafana and enable ServiceMonitor.
 12. Validate rollout, health endpoint, logs, dashboards and alerts.
+
+Jenkins automatic build test
