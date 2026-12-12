@@ -11,8 +11,13 @@ pipeline {
         AWS_DEFAULT_REGION = 'ap-south-1'
         ECR_REPOSITORY = 'trading-service'
 
+        MAVEN_HOME = 'C:\\apache-maven-3.9.16'
+        PATH_PLUS_MAVEN = "${MAVEN_HOME}\\bin"
+        PATH+MAVEN = 'C:\\apache-maven-3.9.16\\bin'
+
         SONARQUBE_SERVER = 'SonarQube'
         SONAR_PROJECT_KEY = 'capital-markets-trading-service'
+
 
         // Enable these only after configuration
         ENABLE_SONAR = 'false'
